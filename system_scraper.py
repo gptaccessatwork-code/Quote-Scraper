@@ -1,7 +1,7 @@
 import sys
 import warnings
 from pathlib import Path
-from openpyxl import load_workbook
+from quote_scraper.service import SearchError, search_quotes
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QLabel, QLineEdit, QPushButton, QFrame, QStackedWidget
@@ -24,69 +24,22 @@ class SearchThread(QThread):
 
     def run(self):
         try:
-            # Get script directory - handle both normal script and PyInstaller .exe
-            if getattr(sys, 'frozen', False):
-                # Running as a compiled .exe - use the executable's directory
-                script_dir = Path(sys.executable).parent
+            script_dir = (Path(sys.executable).parent if getattr(sys, 'frozen', False)
+                          else Path(__file__).resolve().parent)
+            outcome = search_quotes(script_dir / "excel_files", self.system_number)
+            if outcome.result:
+                self.finished.emit(outcome.result)
+            elif outcome.skipped_files:
+                self.error.emit("Search incomplete: some Excel files could not be read. "
+                                "Check OneDrive availability and workbook formats.")
             else:
-                # Running as a normal script
-                script_dir = Path(__file__).parent
-
-            excel_folder = script_dir / "excel_files"
-
-            # Check if excel_files folder exists
-            if not excel_folder.exists():
-                self.error.emit("excel_files folder not found")
-                return
-
-            # Get all Excel files
-            excel_files = list(excel_folder.glob("*.xlsx")) + list(excel_folder.glob("*.xls"))
-
-            if not excel_files:
-                self.error.emit("No Excel files found in excel_files folder")
-                return
-
-            # Search through files
-            for excel_file in excel_files:
-                try:
-                    workbook = load_workbook(excel_file, data_only=True)
-                    sheet = workbook.active
-
-                    # Search Column D (column 4)
-                    for row in sheet.iter_rows(min_row=1):
-                        cell_d = row[3] if len(row) > 3 else None  # Column D (index 3)
-
-                        if cell_d and cell_d.value:
-                            # Case-insensitive comparison
-                            if str(cell_d.value).strip().lower() == self.system_number.strip().lower():
-                                # Extract values
-                                system_type = row[7].value if len(row) > 7 else None  # Column H
-                                hours = row[9].value if len(row) > 9 else None  # Column J
-                                notes = row[13].value if len(row) > 13 else None  # Column N
-
-                                # Convert to string, handle None/empty
-                                result = {
-                                    'system_type': str(system_type).strip() if system_type else "—",
-                                    'hours': str(hours).strip() if hours else "—",
-                                    'notes': str(notes).strip() if notes else "—",
-                                    'filename': excel_file.name
-                                }
-
-                                self.finished.emit(result)
-                                workbook.close()
-                                return
-
-                    workbook.close()
-
-                except Exception:
-                    # Skip corrupted files and continue
-                    continue
-
-            # Not found in any file
-            self.error.emit(f"System number '{self.system_number}' not found in any Excel file")
-
-        except Exception as e:
-            self.error.emit(f"Error during search: {str(e)}")
+                self.error.emit(f"System number '{self.system_number}' not found in any Excel file")
+        except SearchError as error:
+            self.error.emit(str(error))
+        except Exception:
+            import logging
+            logging.getLogger(__name__).exception("Unexpected desktop quote search failure")
+            self.error.emit("Search failed. Check the application log and OneDrive availability.")
 
 
 class SpinnerGraphic(QWidget):
